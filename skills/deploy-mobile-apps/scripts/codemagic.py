@@ -18,6 +18,7 @@ import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any, Callable, Protocol
 
@@ -184,29 +185,41 @@ class CodemagicClient:
             )
         return next(iter(matches), None)
 
-    def builds_for_branch(self, app_id: str, branch: str) -> list[dict[str, Any]]:
-        """Recent builds of one application on one branch, newest first."""
-        query = urllib.parse.urlencode({"appId": app_id, "branch": branch})
-        payload = self._get_json(f"{API_ROOT}/builds?{query}")
-        builds = payload.get("builds") if isinstance(payload, dict) else None
-        if not isinstance(builds, list):
-            raise CodemagicError("unexpected response shape listing builds")
-        return [
-            build
-            for build in builds
-            if isinstance(build, dict)
-            and build.get("appId") == app_id
-            and build.get("branch") == branch
-        ]
+    def builds_for_ref(
+        self, app_id: str, branch: str, *, tag: str | None = None
+    ) -> Iterator[dict[str, Any]]:
+        """List newest attempts first, following pages for older batch commits."""
+        field, ref = ("tag", tag) if tag is not None else ("branch", branch)
+        filters = {"appId": app_id, field: ref}
+        while True:
+            query = urllib.parse.urlencode(filters)
+            payload = self._get_json(f"{API_ROOT}/builds?{query}")
+            builds = payload.get("builds") if isinstance(payload, dict) else None
+            if not isinstance(builds, list):
+                raise CodemagicError("unexpected response shape listing builds")
+            for build in builds:
+                if (
+                    isinstance(build, dict)
+                    and build.get("appId") == app_id
+                    and build.get(field) == ref
+                    and (tag is not None or not build.get("tag"))
+                ):
+                    yield build
+            if not builds or not payload.get("nextPageUrl"):
+                return
+            # Rebuild the URL locally so the authentication header stays on the API host.
+            filters["skip"] = str(int(filters.get("skip", "0")) + len(builds))
 
-    def step_log(self, build_id: str, step_id: str) -> str:
-        """The raw log for one build step."""
+    def build_log(self, build_id: str, kind: str, item_id: str) -> str:
+        """Read one build step or post-publishing task log."""
+        build_path = urllib.parse.quote(build_id, safe="")
+        item_path = urllib.parse.quote(item_id, safe="")
         status, body = self.transport.get(
-            f"{API_ROOT}/builds/{build_id}/step/{step_id}", self._headers()
+            f"{API_ROOT}/builds/{build_path}/{kind}/{item_path}", self._headers()
         )
         if status != 200:
             raise CodemagicError(
-                f"build {build_id} step {step_id}: CodeMagic returned {status}"
+                f"build {build_id} {kind} {item_id}: Codemagic returned {status}"
             )
         return body
 

@@ -1,6 +1,6 @@
 ---
 name: deploy-mobile-apps
-description: "Deploy or release explicitly selected apps, including Pocket Manage and GO Measure, and inspect deployment status."
+description: "Use when deploying explicitly selected mobile apps, including Pocket Manage and GO Measure, or checking Codemagic build and publishing status for a saved release batch."
 disable-model-invocation: true
 ---
 
@@ -76,8 +76,8 @@ python3 scripts/mobile_release.py prepare --batch <batch-id> --staging-only --js
 That rests at `staging-complete` and reports the staging builds. Resume the same
 batch with a plain `prepare` to promote it; the submodule bump is not repeated.
 Resumed `prepare` refreshes the checks and diagnosis for each saved staging SHA
-before promotion. A failed staging check blocks promotion. `release` refreshes
-the same fields for its report without replacing the release result.
+before promotion. A failed staging check blocks promotion. `release` includes
+fresh staging and production build feedback in its report.
 Prefer `--staging-only` whenever the batch carries a change no store build has
 exercised yet.
 
@@ -105,9 +105,9 @@ After the user confirms, run exactly:
 python3 scripts/mobile_release.py release --batch <batch-id> --json
 ```
 
-Release ends once a CodeMagic build has started. Report each detected check name,
-state, and URL, and name any configured check that had not registered yet. A failed
-run still counts as detected. Do not wait for the builds to finish.
+Release verifies the GitHub release and takes one Codemagic snapshot per app.
+Report each observed workflow, its state and build URL, and which expected
+workflows are still unobserved. Use read-only status for follow-up.
 
 ## Quick reference
 
@@ -116,36 +116,62 @@ run still counts as detected. Do not wait for the builds to finish.
 | codemagic.yaml rejected in preflight | Report the named keys and fix them before pushing. Codemagic requires a non-empty string, int, float or bool; a rejected configuration starts no build and reports no failure. |
 | `staging-complete` | Report each staging check and any diagnosis, then pause for the human to judge the TestFlight build. |
 | Staging build failed | Name the failing step and its log tail from `staging_diagnosis`. Fix the cause and stage again; never promote a red staging build. |
-| Staging check absent | Run `status` to refresh the saved staging SHA's checks and read `staging_diagnosis.missing`. Queued or cancelled builds may register no check run; the diagnosis queries builds for the matched app and staging branch. |
-| No CodeMagic application matched | The lookup uses the exact GitHub repository in `/apps`, normalizing case, SSH URLs, and `.git`. Verify that the token can see that repository's app and its repository URL is correct, then rerun `status`. App names and repository prefixes do not match. |
+| Workflow unobserved | Rerun `status`. A newly triggered build can be visible in Codemagic before GitHub registers a check. A build labeled commit unverified is a candidate until Codemagic reports its SHA. |
+| No Codemagic application matched | Verify the token can see the app and that its Codemagic repository URL matches the selected GitHub repository. |
 | Git authentication failed | Load the intended SSH key with `ssh-add <key-path>` and retry, or verify the account with `gh auth status --hostname github.com` and explicitly opt into `--git-auth gh`. Promotion and release merges use admin privileges. |
 | `awaiting-approval` | Show the complete batch summary and pause. |
 | Approval snapshot changed | Refuse the changed Release Please head, show the refreshed summary, and request new confirmation. |
 | App skipped | Keep it in the summary with its recorded reason. Never merge it. |
 | `no releasable changes` | Show `unreleased_commits` and get the skip approved before `release`. |
 | `partial-release` | Name merged and remaining apps, then resume the same batch with `release` only after reporting the failure. |
-| No build observed | Report `released-builds-unverified`, tag and commit URLs, and the unobserved checks. A queued build registers no check run, so this is not evidence that nothing is building. Resume observation with `status`. |
+| No build observed | Report `released-builds-unverified`, tag and commit URLs, and the unobserved workflows. Resume observation with `status`. |
 | Staging promotion history | Preserve it with a normal promotion merge whose tree equals prepared dev. Report the actual staging SHA. |
 | Separate staging content or moved refs | Stop and report the saved failure, receipt, preserved worktree, and safe next command. Inspect before resuming; never reset or force-push staging. |
 | Missing `staging` | Report the missing prerequisite and saved resume command. Land staging CI and configure the branch, protection rules, and webhooks before retrying. |
 | Preserved worktree | Report its path and leave it untouched. |
 
-## CodeMagic diagnostics
+## Codemagic feedback
 
-A failed or absent build is diagnosed through the CodeMagic API: the failing step's
-name and the tail of its log, and the builds on the branch when no check run appeared.
-The token comes from `CODEMAGIC_API_TOKEN`, else the login keychain entry of the same
-name. Without a token the skill still reports every check name and state, and records
-that the diagnosis is unavailable.
+Take a read-only snapshot for any saved batch, including one already marked
+`released`:
+
+```bash
+python3 scripts/mobile_release.py status --batch <batch-id> --json
+```
+
+When the user asks to follow builds, start a watch. Read and report its first
+snapshot as soon as it prints, then report failures and publishing changes as
+they appear:
+
+```bash
+python3 scripts/mobile_release.py status --batch <batch-id> --watch --json
+```
+
+The watch emits one JSON line immediately and another on each change. It
+checks every five seconds after each read and stops when all watched
+workflows and any observed Apple distribution tasks are terminal. It watches
+the tagged commit for released apps and the staging SHA for the rest. Stop
+with Ctrl+C if an expected workflow never appears or the user asks to stop.
+
+Codemagic is the primary source for build URLs, queue state, active steps,
+failed steps, and short log tails. The newest matching attempt for each
+workflow is selected by exact repository, branch or tag, and commit. When
+Codemagic data is unavailable, GitHub check results are labeled as commit
+checks. They can establish GitHub's outcome for the commit. Read Codemagic
+for publishing and ref-specific evidence. The token comes from
+`CODEMAGIC_API_TOKEN` or the login keychain entry of the same name.
+
+Read `staging_checks` and `staging_diagnosis` for staging. Read
+`codemagic_checks` and `codemagic_diagnosis` for production. Also report
+`publishing` task states and their errors. A finished iOS build can still
+have a pending or failed App Store Connect distribution task. An isolated
+failed step on a finished build can be allowed by the workflow.
 
 ## Recovery
 
-Use `python3 scripts/mobile_release.py status --batch <batch-id> --json` for read-only
-recovery and observation. On any command failure, report completed actions, the saved
-state, warnings, and the printed safe resume command.
-
-`status` refreshes staging checks, missing checks, failed checks, and diagnosis for
-each saved staging SHA. It leaves the saved batch and remote state unchanged.
+On a command failure, report the completed actions, saved batch state,
+warnings, and printed resume command. Use `status` for fresh observations
+without changing the saved batch or remote state.
 Staging publication saves its candidate and previous target before pushing. If a
 push response is lost, reconcile that receipt and observe the saved candidate;
 do not create another promotion just to obtain a publishing response.
@@ -172,8 +198,9 @@ Without the flag, git uses the current authentication configuration.
 - Treating one confirmation as approval for a changed PR head or a new batch.
 - Omitting skipped apps, preserved worktrees, or checks that already failed.
 - Running `prepare` or `release` while merely explaining the process.
-- Omitting the tag or GitHub release, or failing to report configured build
-  checks that have not registered.
+- Omitting the tag, GitHub release, or expected workflows still unobserved.
+- Reporting a successful iOS build as successful App Store Connect distribution
+  before reading the publishing task.
 
 ## Add an app
 
