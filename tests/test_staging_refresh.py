@@ -81,15 +81,11 @@ class StagingRefreshTests(unittest.TestCase):
         )
         self.addCleanup(operator._test_temporary_directory.cleanup)
         state = staging_observer(operator, None)
-        original_run = operator.runner.run
+        def finish_during_poll(seconds):
+            state["outcome"] = "success"
+            operator.clock.now += seconds
 
-        def run(args, **kwargs):
-            response = original_run(args, **kwargs)
-            if args[:3] == ["gh", "pr", "checks"] and "--watch" in args:
-                state["outcome"] = "success"
-            return response
-
-        operator.runner.run = run
+        operator.clock.sleep = finish_during_poll
         result = operator.prepare(batch["batch_id"])
 
         self.assertTrue(
@@ -99,7 +95,7 @@ class StagingRefreshTests(unittest.TestCase):
             )
         )
 
-    def test_observation_error_recovery_loads_the_saved_batch_without_retrying_remote(
+    def test_status_reports_observation_error_without_changing_saved_batch(
         self,
     ):
         operator, batch = self.prepare_operator()
@@ -107,6 +103,7 @@ class StagingRefreshTests(unittest.TestCase):
         batch["apps"]["pocket-manage"]["staging_sha"] = "d" * 40
         operator.store.save(batch)
         output = io.StringIO()
+        operator._codemagic_cached = None
 
         with mock.patch.object(
             operator.runner, "run", return_value=CommandResult(1, "", "HTTP 502")
@@ -119,14 +116,15 @@ class StagingRefreshTests(unittest.TestCase):
                         mobile_release.main(
                             ["status", "--batch", batch["batch_id"], "--json"]
                         ),
-                        1,
+                        0,
                     )
 
-        recovery = json.loads(output.getvalue())["recovery"]
-        self.assertIsNotNone(recovery)
-        self.assertEqual(recovery["batch_id"], batch["batch_id"])
-        self.assertEqual(recovery["state"], "awaiting-approval")
-        self.assertIn("release --batch", recovery["next_command"])
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["state"], "awaiting-approval")
+        self.assertIn("release --batch", report["next_command"])
+        diagnosis = report["apps"]["pocket-manage"]["staging_diagnosis"]
+        self.assertIn("HTTP 502", diagnosis["github_error"])
+        self.assertEqual(operator.store.load(batch["batch_id"]), batch)
         run.assert_called_once()
 
     def test_resumed_prepare_replaces_queued_snapshot_before_promotion(self):
@@ -161,7 +159,7 @@ class StagingRefreshTests(unittest.TestCase):
         )
         self.assertEqual(refreshed["staging_missing_checks"], [])
         self.assertEqual(refreshed["staging_failed_checks"], [])
-        self.assertEqual(refreshed["staging_diagnosis"], {})
+        self.assertIn("no Codemagic API token", refreshed["staging_diagnosis"]["unavailable"])
         self.assertEqual(
             operator.store.load(batch["batch_id"])["apps"]["pocket-manage"][
                 "staging_checks"
@@ -220,7 +218,7 @@ class StagingRefreshTests(unittest.TestCase):
         for record in observed["apps"].values():
             self.assertTrue(record["staging_checks"])
             self.assertEqual(record["staging_missing_checks"], [])
-            self.assertEqual(record["staging_diagnosis"], {})
+            self.assertIn("no Codemagic API token", record["staging_diagnosis"]["unavailable"])
             self.assertEqual(record["status"], "prepared")
             self.assertEqual(record["result"], "ready for approval")
         self.assertEqual(observed["state"], "awaiting-approval")

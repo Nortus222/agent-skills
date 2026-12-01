@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import Any, Mapping, Protocol, Sequence
 from urllib.parse import urlsplit
 
+import codemagic
+
 
 _PROMOTED_COMMIT_LIMIT = 20
 _LOCKFILE = "pubspec.lock"
@@ -29,16 +31,20 @@ _CONVENTIONAL_SUBJECT = re.compile(
     r"(?P<type>feat|fix)(?:\([^)]*\))?!?:\s*(?P<summary>.+)"
 )
 
-import codemagic
-
 PACKAGES_REPOSITORY = "MarketplaceSoftware/packages"
 _LOG_TAIL_LINES = 15
-_FAILING_CONCLUSIONS = {"failure", "cancelled", "timed_out"}
 _NO_BUILD_NOTE = (
-    "no CodeMagic build exists for this branch. A codemagic.yaml that fails "
-    "Codemagic's validation starts nothing at all and reports no failure, so read "
-    "the configuration before suspecting the push trigger."
+    "If the workflow stays unobserved, check Codemagic configuration validation "
+    "and webhook delivery for the trigger."
 )
+_FAILING_CONCLUSIONS = {"failure", "cancelled", "timed_out"}
+_CODEMAGIC_CONCLUSIONS = {
+    "finished": "success",
+    "failed": "failure",
+    "canceled": "cancelled",
+    "timeout": "timed_out",
+    "skipped": "skipped",
+}
 
 
 class ReleaseError(RuntimeError):
@@ -91,10 +97,6 @@ class SystemClock:
 class PollPolicy:
     interval_seconds: float = 5.0
     timeout_seconds: float = 300.0
-    # CodeMagic queues builds, and a queued build registers no check run. Waiting
-    # the full timeout cannot outlast a queue, so observation gets its own budget
-    # and `status` is the way to watch from there.
-    observation_timeout_seconds: float = 60.0
     # Preparation checks include the staging builds, which run for tens of
     # minutes; poll them gently and without a deadline, as `--watch` did.
     checks_interval_seconds: float = 30.0
@@ -245,6 +247,8 @@ class ReleaseOperator:
         self.environ = dict(os.environ if environ is None else environ)
         self.clock = clock or SystemClock()
         self.poll_policy = poll_policy or PollPolicy()
+        self._codemagic_app_ids: dict[str, str] = {}
+        self._codemagic_failure_logs: dict[tuple[str, str, str], list[str]] = {}
 
     def preflight(
         self, app_keys: Sequence[str], dry_run: bool = False, *,
@@ -609,11 +613,23 @@ class ReleaseOperator:
         return batch
 
     def status(self, batch_id: str) -> dict[str, Any]:
-        """Refresh staging observations without saving or changing remote state."""
+        """Refresh build observations without saving or changing remote state."""
         batch = self.store.load(batch_id)
         self._validate_batch(batch)
+        all_observed = True
         for app_key in batch["selected_apps"]:
-            self._refresh_staging(self.inventory.apps[app_key], batch["apps"][app_key])
+            app = self.inventory.apps[app_key]
+            record = batch["apps"][app_key]
+            self._refresh_staging(app, record)
+            if record.get("skip_reason"):
+                continue
+            if record.get("tag") and record.get("tag_commit_sha"):
+                observed = self._refresh_release_builds(app, record)
+                all_observed = all_observed and observed
+            else:
+                all_observed = False
+        if batch["state"] == "released-builds-unverified" and all_observed:
+            batch["state"] = "released"
         return batch
 
     def _current_release_snapshot(
@@ -839,33 +855,35 @@ class ReleaseOperator:
             }
         )
         self.store.save(batch)
-        checks, missing_checks = self._wait_for_codemagic_checks(app, tag_commit_sha)
-        if not checks:
-            app_record.update(
-                {
-                    "build_verification": "unverified",
-                    "codemagic_checks": {},
-                    "codemagic_missing_checks": missing_checks,
-                    "state": "released-builds-unverified",
-                    "status": "released",
-                    "error": None,
-                    "result": "released; no CodeMagic build observed yet",
-                }
-            )
-            return False
+        return self._refresh_release_builds(app, app_record, record_result=True)
 
-        app_record.update(
-            {
-                "build_verification": "started" if missing_checks else "verified",
-                "codemagic_checks": checks,
-                "codemagic_missing_checks": missing_checks,
-                "state": "released",
-                "status": "released",
-                "error": None,
-                "result": "released; CodeMagic build checks found",
-            }
+    def _refresh_release_builds(
+        self, app: AppConfig, app_record: dict[str, Any], *, record_result: bool = False
+    ) -> bool:
+        wanted = self._checks(app)
+        checks, missing, diagnosis = self._observe_codemagic(
+            app, app_record["tag_commit_sha"], wanted, tag=app_record["tag"]
         )
-        return True
+        app_record.update(
+            codemagic_checks=checks,
+            codemagic_missing_checks=missing,
+            codemagic_diagnosis=diagnosis,
+        )
+        if checks:
+            app_record["build_verification"] = "started" if missing else "verified"
+        if record_result and not checks:
+            app_record["build_verification"] = "unverified"
+        if record_result or (app_record.get("state") == "released-builds-unverified" and checks):
+            app_record.update(
+                state="released" if checks else "released-builds-unverified",
+                status="released",
+                error=None,
+                result=(
+                    "released; Codemagic builds observed"
+                    if checks else "released; no Codemagic build observed yet"
+                ),
+            )
+        return bool(checks)
 
     def _verify_staging(
         self,
@@ -880,12 +898,13 @@ class ReleaseOperator:
         checks = app_record["staging_checks"]
         missing = app_record["staging_missing_checks"]
         failed = app_record["staging_failed_checks"]
+        diagnosis = app_record["staging_diagnosis"]
         app_record.update(
             {
                 "state": "staging-complete",
                 "status": "staged",
                 "error": None,
-                "result": _staging_result(checks, missing, failed),
+                "result": _staging_result(checks, missing, failed, diagnosis),
             }
         )
         self.store.save(batch)
@@ -898,7 +917,7 @@ class ReleaseOperator:
         staging_sha = app_record.get("staging_sha")
         if not staging_sha:
             return
-        checks, missing = self._wait_for_codemagic_checks(
+        checks, missing, diagnosis = self._observe_codemagic(
             app, staging_sha, self._checks(app, staging=True)
         )
         failed = sorted(
@@ -911,13 +930,11 @@ class ReleaseOperator:
                 "staging_checks": checks,
                 "staging_missing_checks": missing,
                 "staging_failed_checks": failed,
-                "staging_diagnosis": self._diagnose_staging(
-                    app, staging_sha, checks, missing
-                ),
+                "staging_diagnosis": diagnosis,
             }
         )
         if app_record.get("status") == "staged":
-            app_record["result"] = _staging_result(checks, missing, failed)
+            app_record["result"] = _staging_result(checks, missing, failed, diagnosis)
 
     def _check_staging_before_promotion(
         self, batch: dict[str, Any], app: AppConfig, app_record: dict[str, Any]
@@ -930,106 +947,176 @@ class ReleaseOperator:
                 f"repository {app.repository}: staging checks failed: "
                 + ", ".join(app_record["staging_failed_checks"])
             )
+        if error := app_record.get("staging_diagnosis", {}).get("github_error"):
+            raise ReleaseError(error)
 
-    def _diagnose_staging(
+    def _observe_codemagic(
         self,
         app: AppConfig,
-        staging_sha: str,
-        checks: dict[str, dict[str, Any]],
-        missing: Sequence[str],
-    ) -> dict[str, Any]:
-        """Explain each failed or absent staging build, as far as CodeMagic will say."""
-        if not missing and not any(
-            check.get("conclusion") in _FAILING_CONCLUSIONS for check in checks.values()
-        ):
-            return {}
-        client = self._codemagic_client()
-        if client is None:
-            return {
-                "unavailable": (
-                    "no CodeMagic API token; set CODEMAGIC_API_TOKEN or store it in the "
-                    "login keychain as CODEMAGIC_API_TOKEN to see why a build failed"
-                )
-            }
-
+        commit_sha: str,
+        wanted: Sequence[str],
+        *,
+        tag: str | None = None,
+    ) -> tuple[dict[str, dict[str, Any]], list[str], dict[str, Any]]:
+        checks: dict[str, dict[str, Any]] = {}
         diagnosis: dict[str, Any] = {}
-        for name, check in checks.items():
-            if check.get("conclusion") not in _FAILING_CONCLUSIONS:
-                continue
-            reference = codemagic.build_reference(check.get("details_url"))
-            if reference is None:
-                continue
+        unverified: list[dict[str, Any]] = []
+        client = self._codemagic_client()
+        app_id = None
+        if client is not None:
             try:
-                build = client.build(reference.build_id)
-                steps = codemagic.failed_steps(build)
-                entry: dict[str, Any] = {
-                    "build_status": build.get("status"),
-                    "version": build.get("version"),
-                    "failed_steps": [step.get("name") for step in steps],
-                }
-                if steps and steps[-1].get("_id"):
-                    entry["log_tail"] = _log_tail(
-                        client.step_log(reference.build_id, steps[-1]["_id"])
-                    )
-                diagnosis[name] = entry
+                app_id = self._codemagic_app_id(client, app)
+                if app_id is None:
+                    diagnosis["unavailable"] = "no Codemagic application matched"
+                else:
+                    for build in client.builds_for_ref(app_id, app.staging_branch, tag=tag):
+                        config = build.get("config")
+                        name = config.get("name") if isinstance(config, dict) else None
+                        build_id, status = build.get("_id"), build.get("status")
+                        if not isinstance(build_id, str) or not isinstance(status, str):
+                            continue
+                        commit = build.get("commit")
+                        sha = commit.get("hash") if isinstance(commit, dict) else None
+                        if name not in wanted or sha != commit_sha:
+                            if not sha and (name is None or name in wanted) and status in {
+                                "initializing", "queued", "waiting"
+                            }:
+                                unverified.append({
+                                    "workflow": name or build.get("fileWorkflowId"),
+                                    "status": status,
+                                    "details_url": f"https://codemagic.io/app/{app_id}/build/{build_id}",
+                                })
+                            continue
+                        if name in checks:
+                            continue
+                        checks[name], details = self._codemagic_build_feedback(
+                            client, app_id, build_id, build
+                        )
+                        if details:
+                            diagnosis[name] = details
+                        if len(checks) == len(wanted):
+                            break
             except codemagic.CodemagicError as error:
-                diagnosis[name] = {"error": str(error)}
+                diagnosis["unavailable"] = str(error)
 
+        if len(checks) < len(wanted):
+            try:
+                github = self._github_codemagic_checks(
+                    app, commit_sha, set(wanted) - checks.keys()
+                )
+            except ReleaseError as error:
+                diagnosis["github_error"] = str(error)
+                github = {}
+            for name, check in github.items():
+                reference = codemagic.build_reference(check.get("details_url"))
+                if client and reference:
+                    if app_id and reference.app_id != app_id:
+                        continue
+                    try:
+                        build = client.build(reference.build_id)
+                    except codemagic.CodemagicError as error:
+                        diagnosis[name] = {"error": str(error)}
+                    else:
+                        if tag:
+                            ref_matches = build.get("tag") == tag
+                        else:
+                            ref_matches = build.get("branch") == app.staging_branch and not build.get("tag")
+                        commit = build.get("commit")
+                        if (
+                            not ref_matches
+                            or not isinstance(commit, dict)
+                            or commit.get("hash") != commit_sha
+                        ):
+                            continue
+                        check, details = self._codemagic_build_feedback(
+                            client, reference.app_id, reference.build_id, build
+                        )
+                        if details:
+                            diagnosis[name] = details
+                checks[name] = check
+
+        missing = [name for name in wanted if name not in checks]
         if missing:
-            diagnosis["missing"] = self._explain_missing_builds(
-                client, app, staging_sha, checks, list(missing)
+            diagnosis["missing"] = {"workflows": missing}
+            if unverified:
+                diagnosis["missing"]["unverified_builds"] = unverified
+            else:
+                diagnosis["missing"]["note"] = _NO_BUILD_NOTE
+        if client is None:
+            diagnosis["unavailable"] = (
+                "no Codemagic API token; set CODEMAGIC_API_TOKEN or use the "
+                "login keychain entry of the same name"
             )
-        return diagnosis
+        return checks, missing, diagnosis
 
-    def _explain_missing_builds(
-        self,
-        client: "codemagic.CodemagicClient",
-        app: AppConfig,
-        staging_sha: str,
-        checks: dict[str, dict[str, Any]],
-        missing: list[str],
-    ) -> dict[str, Any]:
-        """Separate a workflow that never ran from one that ran and left no check run.
-
-        A build cancelled before it starts registers no GitHub check run at all, so
-        an absent check is not evidence that the trigger is misconfigured.
-        """
-        try:
-            app_id = self._codemagic_app_id(client, app, checks)
-            if app_id is None:
-                return {"workflows": missing, "note": "no CodeMagic application matched"}
-            builds = client.builds_for_branch(app_id, app.staging_branch)
-        except codemagic.CodemagicError as error:
-            return {"workflows": missing, "error": str(error)}
-        for_commit = [
-            {"id": build.get("_id"), "status": build.get("status")}
-            for build in builds
-            if (build.get("commit") or {}).get("hash") == staging_sha
-            or build.get("commit") is None
-        ]
-        return {
-            "workflows": missing,
-            "builds_on_branch": for_commit[:5],
-            "note": (
-                "builds exist but registered no check run; a build cancelled before it "
-                "starts never reports one"
-                if for_commit
-                else _NO_BUILD_NOTE
-            ),
+    def _codemagic_build_feedback(
+        self, client: codemagic.CodemagicClient, app_id: str, build_id: str,
+        build: dict[str, Any],
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        state = build["status"]
+        conclusion = _CODEMAGIC_CONCLUSIONS.get(state)
+        check = {
+            "status": "completed" if conclusion else state,
+            "conclusion": conclusion,
+            "details_url": f"https://codemagic.io/app/{app_id}/build/{build_id}",
+            "build_status": state,
+            "source": "codemagic",
         }
+        for action in build.get("buildActions") or []:
+            if action.get("status") in {"running", "in_progress"}:
+                check["active_step"] = action.get("name")
+        diagnosis: dict[str, Any] = {}
+        publishing = []
+        for task in build.get("appStoreConnectTasks") or []:
+            entry = {
+                "name": task.get("name"),
+                "status": task.get("status"),
+                "error": self._codemagic_log_text(client, task.get("errorMessage") or "") or None,
+            }
+            if task.get("status") == "failed" and (task_id := task.get("_id")):
+                entry.update(self._codemagic_log_tail(client, build_id, "task", task_id))
+            publishing.append(entry)
+        if publishing:
+            diagnosis["publishing"] = publishing
+        if conclusion not in _FAILING_CONCLUSIONS:
+            return check, diagnosis
+
+        steps = codemagic.failed_steps(build)
+        diagnosis.update(
+            build_status=state,
+            version=build.get("version"),
+            failed_steps=[step.get("name") for step in steps],
+        )
+        if steps and (step_id := steps[-1].get("_id")):
+            diagnosis.update(self._codemagic_log_tail(client, build_id, "step", step_id))
+        return check, diagnosis
+
+    def _codemagic_log_tail(
+        self, client: codemagic.CodemagicClient, build_id: str, kind: str, item_id: str
+    ) -> dict[str, Any]:
+        key = (build_id, kind, item_id)
+        try:
+            if key not in self._codemagic_failure_logs:
+                log = client.build_log(build_id, kind, item_id)
+                self._codemagic_failure_logs[key] = _log_tail(
+                    self._codemagic_log_text(client, log)
+                )
+        except codemagic.CodemagicError as error:
+            return {"log_error": str(error)}
+        return {"log_tail": self._codemagic_failure_logs[key]}
+
+    def _codemagic_log_text(self, client: codemagic.CodemagicClient, text: str) -> str:
+        return self._redact(text.replace(client.token, "<redacted>"))
 
     def _codemagic_app_id(
-        self,
-        client: "codemagic.CodemagicClient",
-        app: AppConfig,
-        checks: dict[str, dict[str, Any]],
+        self, client: codemagic.CodemagicClient, app: AppConfig
     ) -> str | None:
-        """Resolve the app from a check run, else its exact GitHub repository."""
-        for check in checks.values():
-            reference = codemagic.build_reference(check.get("details_url"))
-            if reference is not None:
-                return reference.app_id
-        return client.application_for_repository(app.repository)
+        if app.repository in self._codemagic_app_ids:
+            return self._codemagic_app_ids[app.repository]
+        app_id = client.application_for_repository(app.repository)
+        if app_id:
+            self._codemagic_app_ids[app.repository] = app_id
+        return app_id
 
     def _codemagic_client(self) -> "codemagic.CodemagicClient | None":
         """The diagnostics client, or None when no token is configured."""
@@ -1092,77 +1179,50 @@ class ReleaseOperator:
             raise ReleaseError(f"repository {app.repository}: tag does not resolve to a commit")
         return commit_sha
 
-    def _wait_for_codemagic_checks(
-        self,
-        app: AppConfig,
-        commit_sha: str,
-        expected_names: Sequence[str] | None = None,
-    ) -> tuple[dict[str, dict[str, Any]], list[str]]:
-        deadline = (
-            self.clock.monotonic() + self.poll_policy.observation_timeout_seconds
+    def _github_codemagic_checks(
+        self, app: AppConfig, commit_sha: str, expected: set[str]
+    ) -> dict[str, dict[str, Any]]:
+        command = ["gh", "api", f"repos/{app.repository}/commits/{commit_sha}/check-runs"]
+        response = self._load_json(
+            self._run(command, repository=app.repository).stdout,
+            repository=app.repository,
+            subject="commit check run response",
         )
-        command = [
-            "gh",
-            "api",
-            f"repos/{app.repository}/commits/{commit_sha}/check-runs",
-        ]
-        wanted = list(
-            self._checks(app) if expected_names is None else expected_names
-        )
-        expected = set(wanted)
-        observed: dict[str, dict[str, Any]] = {}
-        while True:
-            response = self._load_json(
-                self._run(command, repository=app.repository).stdout,
-                repository=app.repository,
-                subject="commit check run response",
+        if not isinstance(response, dict) or not isinstance(response.get("check_runs"), list):
+            raise ReleaseError(
+                f"repository {app.repository}: invalid commit check run response"
             )
-            if not isinstance(response, dict) or not isinstance(
-                response.get("check_runs"), list
-            ):
+        found: dict[str, dict[str, Any]] = {}
+        for check in response["check_runs"]:
+            if not isinstance(check, dict):
                 raise ReleaseError(
                     f"repository {app.repository}: invalid commit check run response"
                 )
-            found = {}
-            for check in response["check_runs"]:
-                if not isinstance(check, dict):
-                    raise ReleaseError(
-                        f"repository {app.repository}: invalid commit check run response"
-                    )
-                check_app = check.get("app")
-                name = check.get("name")
-                if (
-                    not isinstance(check_app, dict)
-                    or check_app.get("name") != "Codemagic CI/CD"
-                    or name not in expected
-                ):
-                    continue
-                status = check.get("status")
-                conclusion = check.get("conclusion")
-                details_url = check.get("details_url")
-                if (
-                    not isinstance(status, str)
-                    or conclusion is not None
-                    and not isinstance(conclusion, str)
-                    or not isinstance(details_url, str)
-                ):
-                    raise ReleaseError(
-                        f"repository {app.repository}: invalid CodeMagic check run"
-                    )
-                found[name] = {
-                    "status": status,
-                    "conclusion": conclusion,
-                    "details_url": details_url,
-                }
-            observed.update(found)
-            missing = [name for name in wanted if name not in observed]
-            # A started build proves CodeMagic reacted to the tag. The rest register
-            # minutes later, and a release should not be held open watching for them.
-            if observed:
-                return observed, missing
-            if self.clock.monotonic() >= deadline:
-                return observed, missing
-            self.clock.sleep(self.poll_policy.interval_seconds)
+            check_app, name = check.get("app"), check.get("name")
+            if (
+                not isinstance(check_app, dict)
+                or check_app.get("name") != "Codemagic CI/CD"
+                or name not in expected
+            ):
+                continue
+            status, conclusion, details_url = (
+                check.get("status"), check.get("conclusion"), check.get("details_url")
+            )
+            if (
+                not isinstance(status, str)
+                or conclusion is not None and not isinstance(conclusion, str)
+                or not isinstance(details_url, str)
+            ):
+                raise ReleaseError(
+                    f"repository {app.repository}: invalid Codemagic check run"
+                )
+            found.setdefault(name, {
+                "status": status,
+                "conclusion": conclusion,
+                "details_url": details_url,
+                "source": "github",
+            })
+        return found
 
     def _command_error(
         self,
@@ -2763,18 +2823,27 @@ def _staging_result(
     checks: dict[str, dict[str, Any]],
     missing: Sequence[str],
     failed: Sequence[str],
+    diagnosis: dict[str, Any],
 ) -> str:
     if not checks:
         return "staged; no CodeMagic build observed yet"
     if failed:
         return f"staged; CodeMagic builds failed: {', '.join(failed)}"
+    publishing = [
+        task["status"]
+        for check in checks
+        for task in diagnosis.get(check, {}).get("publishing", [])
+    ]
+    if "failed" in publishing:
+        return "staged; Codemagic publishing task failed"
     if missing:
-        return f"staged; builds started, not yet reported: {', '.join(missing)}"
-    if any(
-        check.get("status") != "completed" or check.get("conclusion") != "success"
-        for check in checks.values()
-    ):
+        return f"staged; builds not yet observed: {', '.join(missing)}"
+    if any(check.get("status") != "completed" for check in checks.values()):
         return "staged; CodeMagic staging builds in progress"
+    if any(check.get("conclusion") != "success" for check in checks.values()):
+        return "staged; CodeMagic staging builds did not all pass"
+    if any(status in {"pending", "processing"} for status in publishing):
+        return "staged; Codemagic publishing in progress"
     return "staged; CodeMagic staging builds passed"
 
 

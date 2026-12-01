@@ -983,6 +983,7 @@ def operator_after_preparation(*, no_release_pr_for=None):
     inventory = load_inventory(SKILL_ROOT / "references/apps.json")
     runner = DiscoveryRunner(no_release_pr_for=no_release_pr_for)
     operator = ReleaseOperator(inventory, store, runner=runner, environ={})
+    operator._codemagic_cached = None
     operator._test_temporary_directory = temporary
     app_keys = ["installers", "partner"] if no_release_pr_for else ["pocket-manage"]
     batch = new_batch(app_keys, now="2026-08-14T12:00:00Z")
@@ -1057,9 +1058,10 @@ def awaiting_approval_operator(
         environ={},
         clock=clock,
         poll_policy=PollPolicy(
-            interval_seconds=2, timeout_seconds=4, observation_timeout_seconds=4
+            interval_seconds=2, timeout_seconds=4
         ),
     )
+    operator._codemagic_cached = None
     operator._test_temporary_directory = temporary
     batch = new_batch(app_keys, now="2026-08-14T12:00:00Z")
     batch["state"] = "partial-release" if resumed_merge else "awaiting-approval"
@@ -1178,6 +1180,7 @@ def prepared_operator(
         environ={"EMANAGE_MOBILE_ROOT": str(root)},
         clock=FakeClock(),
     )
+    operator._codemagic_cached = None
     operator._test_temporary_directory = temporary
 
     batch = new_batch([app_key], now="2026-08-14T12:00:00Z")
@@ -1295,6 +1298,7 @@ def make_operator(fake_responses, *, duplicate_remote=False, environment=None, a
         runner=runner,
         environ={"EMANAGE_MOBILE_ROOT": str(root), **(environment or {})},
     )
+    operator._codemagic_cached = None
     operator._test_temporary_directory = temporary
     return operator
 
@@ -2452,7 +2456,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(released["state"], "released-builds-unverified")
         before = operator.store.load(batch["batch_id"])
         operator.runner.codemagic_checks = "queued"
-        observed = mobile_release._observe_status(operator, batch["batch_id"])
+        observed = operator.status(batch["batch_id"])
         self.assertEqual(observed["state"], "released")
         self.assertEqual(observed["apps"]["go-measure"]["tag_commit_sha"], "9" * 40)
         self.assertEqual(before, operator.store.load(batch["batch_id"]))
@@ -2842,16 +2846,16 @@ class ReleaseTests(unittest.TestCase):
         ]
         self.assertEqual(len(check_calls), 1)
 
-    def test_observing_builds_uses_its_own_budget_not_the_full_timeout(self):
+    def test_release_does_not_wait_for_build_registration(self):
         operator, batch = awaiting_approval_operator(codemagic_checks="timeout")
         self.addCleanup(operator._test_temporary_directory.cleanup)
         operator.poll_policy = PollPolicy(
-            interval_seconds=2, timeout_seconds=300, observation_timeout_seconds=4
+            interval_seconds=2, timeout_seconds=300
         )
 
         operator.release(batch["batch_id"])
 
-        self.assertEqual(operator.clock.sleeps, [2, 2])
+        self.assertEqual(operator.clock.sleeps, [])
 
     def test_an_unobserved_build_is_reported_as_unobserved_not_absent(self):
         operator, batch = awaiting_approval_operator(codemagic_checks="timeout")
@@ -2862,7 +2866,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("observed", result["apps"]["pocket-manage"]["result"])
         self.assertNotIn("started", result["apps"]["pocket-manage"]["result"])
 
-    def test_codemagic_timeout_preserves_release_links(self):
+    def test_unobserved_builds_preserve_release_links(self):
         operator, batch = awaiting_approval_operator(codemagic_checks="timeout")
         self.addCleanup(operator._test_temporary_directory.cleanup)
 
@@ -2873,7 +2877,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(app["build_verification"], "unverified")
         self.assertIn("/releases/tag/v2.7.0", app["tag_url"])
         self.assertIn("/commit/", app["commit_url"])
-        self.assertEqual(operator.clock.sleeps, [2, 2])
+        self.assertEqual(operator.clock.sleeps, [])
 
     def test_a_started_build_finishes_the_release_and_names_the_rest(self):
         operator, batch = awaiting_approval_operator(
@@ -2892,6 +2896,7 @@ class ReleaseTests(unittest.TestCase):
                     "status": "queued",
                     "conclusion": None,
                     "details_url": "https://codemagic.io/app/check-0",
+                    "source": "github",
                 }
             },
         )

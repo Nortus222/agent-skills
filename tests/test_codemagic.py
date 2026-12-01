@@ -18,7 +18,6 @@ from codemagic import (  # noqa: E402
     failed_steps,
     resolve_token,
 )
-from mobile_release_lib import ReleaseOperator  # noqa: E402
 
 
 APPLICATIONS = [
@@ -117,7 +116,7 @@ class ClientTests(unittest.TestCase):
         transport = FakeTransport({"/builds/abc/step/2": "Publishing failed :|"})
         client = CodemagicClient("t", transport=transport)
 
-        self.assertEqual(client.step_log("abc", "2"), "Publishing failed :|")
+        self.assertEqual(client.build_log("abc", "step", "2"), "Publishing failed :|")
 
     def test_builds_for_branch_filters_by_repository_branch(self) -> None:
         transport = FakeTransport(
@@ -133,7 +132,7 @@ class ClientTests(unittest.TestCase):
         )
         client = CodemagicClient("t", transport=transport)
 
-        found = client.builds_for_branch("app-a", "staging")
+        found = list(client.builds_for_ref("app-a", "staging"))
 
         self.assertEqual([build["_id"] for build in found], ["1"])
 
@@ -143,14 +142,13 @@ class ClientTests(unittest.TestCase):
         )
         client = CodemagicClient("t", transport=transport)
 
-        self.assertEqual(client.builds_for_branch("app-a", "staging/next"), [])
+        self.assertEqual(list(client.builds_for_ref("app-a", "staging/next")), [])
 
 
 class ApplicationLookupTests(unittest.TestCase):
     def test_matches_each_release_repository_without_registered_checks(self) -> None:
         transport = FakeTransport({"/apps": {"applications": APPLICATIONS}})
         client = CodemagicClient("t", transport=transport)
-        operator = ReleaseOperator.__new__(ReleaseOperator)
 
         for application in APPLICATIONS:
             with self.subTest(repository=application["appName"]):
@@ -158,7 +156,7 @@ class ApplicationLookupTests(unittest.TestCase):
                     repository=f"MarketplaceSoftware/{application['appName']}"
                 )
                 self.assertEqual(
-                    operator._codemagic_app_id(client, app, {}), application["_id"]
+                    client.application_for_repository(app.repository), application["_id"]
                 )
 
     def test_normalizes_git_suffix_case_and_ssh_without_prefix_matching(self) -> None:
@@ -257,71 +255,19 @@ class ApplicationLookupTests(unittest.TestCase):
         with self.assertRaisesRegex(CodemagicError, "listing applications"):
             client.application_for_repository("MarketplaceSoftware/pocketmanage")
 
-    def test_keeps_an_observed_check_reference_without_an_api_lookup(self) -> None:
-        transport = FakeTransport({})
-        client = CodemagicClient("t", transport=transport)
-        operator = ReleaseOperator.__new__(ReleaseOperator)
-        self.assertEqual(
-            operator._codemagic_app_id(
-                client,
-                SimpleNamespace(),
-                {
-                    "ios-staging": {
-                        "details_url": "https://codemagic.io/app/646e7f2bc6cf72605af3f3f7/build/6aa48690688764aa17ba2705"
-                    }
-                },
-            ),
-            APPLICATIONS[1]["_id"],
-        )
-        self.assertEqual(transport.requests, [])
-
-    def test_missing_check_diagnosis_reports_lookup_errors(self) -> None:
-        operator = ReleaseOperator.__new__(ReleaseOperator)
-        client = CodemagicClient("t", transport=FakeTransport({}))
-        diagnosis = operator._explain_missing_builds(
-            client,
-            SimpleNamespace(repository="owner/repo", staging_branch="staging"),
-            "sha",
-            {},
-            ["ios-staging"],
-        )
-        self.assertIn("CodeMagic returned 404", diagnosis["error"])
-
-    def test_missing_checks_find_queued_builds_by_application_and_branch(self) -> None:
-        app_id = APPLICATIONS[2]["_id"]
-        client = CodemagicClient(
-            "t",
-            transport=FakeTransport(
-                {
-                    "/apps": {"applications": APPLICATIONS},
-                    f"/builds?appId={app_id}&branch=staging": {
-                        "builds": [
-                            {
-                                "_id": "queued-build",
-                                "appId": app_id,
-                                "branch": "staging",
-                                "status": "queued",
-                                "commit": {"hash": "staging-sha"},
-                            }
-                        ]
-                    },
-                }
-            ),
-        )
-        operator = ReleaseOperator.__new__(ReleaseOperator)
-        diagnosis = operator._explain_missing_builds(
-            client,
-            SimpleNamespace(
-                repository="MarketplaceSoftware/pocketmanage_partner",
-                staging_branch="staging",
-            ),
-            "staging-sha",
-            {},
-            ["ios-staging"],
-        )
-        self.assertEqual(
-            diagnosis["builds_on_branch"], [{"id": "queued-build", "status": "queued"}]
-        )
+    def test_build_listing_follows_pages_and_filters_tag(self):
+        transport = FakeTransport({
+            "/builds?appId=app-a&tag=v2.7.0": {
+                "builds": [{"_id": "unrelated", "appId": "app-a", "tag": "v2.6.0"}],
+                "nextPageUrl": "/builds?appId=app-a&tag=v2.7.0&skip=1",
+            },
+            "/builds?appId=app-a&tag=v2.7.0&skip=1": {
+                "builds": [{"_id": "expected", "appId": "app-a", "tag": "v2.7.0"}],
+            },
+        })
+        client = CodemagicClient("t", transport)
+        builds = client.builds_for_ref("app-a", "release", tag="v2.7.0")
+        self.assertEqual([build["_id"] for build in builds], ["expected"])
 
 
 class TokenTests(unittest.TestCase):

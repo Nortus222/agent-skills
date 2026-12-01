@@ -14,7 +14,6 @@ import mobile_release
 from mobile_release_lib import (
     BatchStore,
     CommandResult,
-    PollPolicy,
     ReleaseError,
     ReleaseOperator,
     SubprocessRunner,
@@ -241,7 +240,6 @@ class StagingHistoryTests(unittest.TestCase):
             BatchStore(root / "state"),
             runner=runner,
             environ={},
-            poll_policy=PollPolicy(observation_timeout_seconds=0),
         )
         operator._codemagic_cached = None
         batch = new_batch([key])

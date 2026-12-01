@@ -27,13 +27,6 @@ DEFAULT_STATE_ROOT = Path("~/.local/state/deploy-mobile-apps").expanduser()
 COMMAND_PREFIX = "python3 scripts/mobile_release.py"
 
 
-class _DiscardingStore:
-    """Let read-only observation reuse verification code without saving state."""
-
-    def save(self, batch: dict[str, Any]) -> Path:
-        return Path()
-
-
 def build_operator(
     state_root: Path | None = None, *, git_auth: str = "default"
 ) -> ReleaseOperator:
@@ -81,6 +74,7 @@ def _parser() -> argparse.ArgumentParser:
 
     status = commands.add_parser("status", help="verify a saved batch read-only")
     status.add_argument("--batch", required=True)
+    status.add_argument("--watch", action="store_true", help="show changes until the observed builds and publishing tasks finish")
     status.add_argument("--json", action="store_true", dest="as_json")
     for command in (preflight, prepare, release, status):
         command.add_argument(
@@ -131,7 +125,7 @@ def _batch_warnings(batch: dict[str, Any]) -> list[str]:
                 warnings.append(f"{app_key}: preserved worktree {app[field]}")
     if batch.get("state") == "released-builds-unverified":
         warnings.append(
-            "no CodeMagic build was observed yet; a queued build registers no check run"
+            "a release build has not been observed for every app; rerun status to refresh"
         )
     return warnings
 
@@ -167,23 +161,82 @@ def _summary_document(
     return document
 
 
-def _observe_status(operator: ReleaseOperator, batch_id: str) -> dict[str, Any]:
-    batch = operator.status(batch_id)
-    if batch.get("state") != "released-builds-unverified":
-        return batch
-
-    observed = copy.deepcopy(batch)
-    observer = copy.copy(operator)
-    observer.store = _DiscardingStore()
-    all_verified = True
-    for app_key in observed.get("selected_apps", []):
-        app_record = observed.get("apps", {}).get(app_key, {})
-        if app_record.get("skip_reason"):
+def _watch_complete(batch: dict[str, Any]) -> bool:
+    for app_key in batch["selected_apps"]:
+        app = batch["apps"][app_key]
+        if app.get("tag_commit_sha"):
+            phase = "codemagic"
+        elif app.get("staging_sha"):
+            phase = "staging"
+        else:
             continue
-        app = observer.inventory.apps[app_key]
-        all_verified = observer._verify_release(observed, app, app_record) and all_verified
-    observed["state"] = "released" if all_verified else "released-builds-unverified"
-    return observed
+        if app.get(f"{phase}_missing_checks"):
+            return False
+        if any(
+            check["status"] != "completed"
+            for check in app.get(f"{phase}_checks", {}).values()
+        ):
+            return False
+        for details in app.get(f"{phase}_diagnosis", {}).values():
+            if any(
+                task["status"] in {"pending", "processing"}
+                for task in details.get("publishing", [])
+            ):
+                return False
+    return True
+
+
+def _watch_status(operator: ReleaseOperator, batch_id: str, *, as_json: bool) -> None:
+    previous = None
+    while True:
+        batch = operator.status(batch_id)
+        if batch != previous:
+            _print_result(batch, as_json=as_json)
+            sys.stdout.flush()
+            previous = batch
+        if _watch_complete(batch):
+            return
+        operator.clock.sleep(operator.poll_policy.interval_seconds)
+
+
+def _print_builds(record: dict[str, Any], phase: str, stream: TextIO) -> None:
+    label = "Staging" if phase == "staging" else "Production"
+    diagnosis = record.get(f"{phase}_diagnosis", {})
+    for name, check in record.get(f"{phase}_checks", {}).items():
+        state = check.get("build_status") or check.get("conclusion") or check["status"]
+        step = f" | {check['active_step']}" if check.get("active_step") else ""
+        source = " (GitHub commit check)" if check.get("source") == "github" else ""
+        print(
+            f"    {label} | {name} | {state}{step}{source} | {check['details_url']}",
+            file=stream,
+        )
+        details = diagnosis.get(name, {})
+        if details.get("failed_steps"):
+            print(f"      Failed steps: {', '.join(details['failed_steps'])}", file=stream)
+        for line in details.get("log_tail", []):
+            print(f"      {line}", file=stream)
+        for task in details.get("publishing", []):
+            error = f" | {task['error']}" if task.get("error") else ""
+            print(f"      {task['name']} | {task['status']}{error}", file=stream)
+            for line in task.get("log_tail", []):
+                print(f"        {line}", file=stream)
+            if task.get("log_error"):
+                print(f"        {task['log_error']}", file=stream)
+        if error := details.get("log_error") or details.get("error"):
+            print(f"      {error}", file=stream)
+    if missing := record.get(f"{phase}_missing_checks"):
+        print(f"    {label} | not observed: {', '.join(missing)}", file=stream)
+    for build in diagnosis.get("missing", {}).get("unverified_builds", []):
+        print(
+            f"    {label} | commit unverified | {build['workflow']} | "
+            f"{build['status']} | {build['details_url']}",
+            file=stream,
+        )
+    if note := diagnosis.get("missing", {}).get("note"):
+        print(f"    {label} | {note}", file=stream)
+    for field in ("unavailable", "github_error"):
+        if diagnosis.get(field):
+            print(f"    {label} | {diagnosis[field]}", file=stream)
 
 
 def _print_human(
@@ -216,6 +269,9 @@ def _print_human(
             f"result={row.get('result') or '-'}",
         ]
         print("  " + " | ".join(fields), file=stream)
+        record = document["apps"][row["app"]]
+        _print_builds(record, "staging", stream)
+        _print_builds(record, "codemagic", stream)
     if document.get("planned_release_merges"):
         print("Planned Release Please merges:", file=stream)
         for plan in document["planned_release_merges"]:
@@ -312,8 +368,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "dry run: approval was revalidated and no release merge ran"
                 )
             batch = operator.release(args.batch, dry_run=args.dry_run)
+        elif args.watch:
+            _watch_status(operator, args.batch, as_json=args.as_json)
+            return 0
         else:
-            batch = _observe_status(operator, args.batch)
+            batch = operator.status(args.batch)
         _print_result(
             batch,
             as_json=args.as_json,
