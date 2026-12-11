@@ -6,7 +6,7 @@ import { exchangeApiKey, resolveAuth } from './auth.ts';
 import { configDir, effectiveAllowWrites, loadConfig, loadContext, loadSecrets, resolveProfileName } from './config.ts';
 import { buildKql, classifyStatus, CliError, detectSource, exitCodeFor, hintFor, messageOf, problemOf, renderError } from './errors.ts';
 import type { ErrorEnvelope, RequestInfo, ResponseInfo, SuccessEnvelope } from './errors.ts';
-import { isWrite, newCallId, newTraceparent, parseBody, sendRequest, traceIdOf } from './http.ts';
+import { exactIntegers, isWrite, newCallId, newTraceparent, parseBody, sendRequest, traceIdOf } from './http.ts';
 import { appendLog, formatSummary, gitBranch, parseDuration, pruneLogs, queryLogs, readLogs, truncateBody } from './log.ts';
 import { createRedactor } from './redact.ts';
 import type { Redactor } from './redact.ts';
@@ -96,7 +96,7 @@ function formatBody(body: unknown): string {
 function redactBody(redactor: Redactor, text: string | null): string | null {
   if (text === null) return null;
   try {
-    return JSON.stringify(redactor.value(JSON.parse(text)));
+    return JSON.stringify(redactor.value(JSON.parse(text, exactIntegers as (key: string, value: unknown) => unknown)));
   } catch {
     return redactor.text(text);
   }
@@ -166,8 +166,9 @@ async function readBody(spec: string | undefined, io: Io): Promise<string | unde
   }
   try {
     JSON.parse(text);
-  } catch (err) {
-    throw usageError(`the request body is not valid JSON: ${(err as Error).message}`);
+  } catch {
+    // The parser's message quotes the input, which may hold a password.
+    throw usageError('the request body is not valid JSON');
   }
   return text;
 }
@@ -209,6 +210,9 @@ function capErrorEnvelope(env: ErrorEnvelope): ErrorEnvelope {
 
 /** Prints the envelope per the output contract, appends the redacted log line, and returns the exit code. */
 async function finish(envelope: ErrorEnvelope | SuccessEnvelope, meta: CallMeta, io: Io, flags: Flags, redactor: Redactor, dir: string): Promise<number> {
+  // Built here, once every auth token is known, so clipping cannot cut a token the redactor would have matched whole.
+  const preview = redactBody(redactor, meta.requestBody);
+  if (!envelope.ok && envelope.request) envelope.request.bodyPreview = preview === null ? null : clip(preview, BODY_PREVIEW_BYTES);
   const safe = redactor.value(envelope);
   if (flags.json) {
     io.stdout(`${JSON.stringify(safe, null, 2)}\n`);
@@ -263,6 +267,7 @@ async function runRequest(method: string, rawPath: string | undefined, flags: Fl
     const body = await readBody(flags.body, io);
     if (body !== undefined && method === 'GET') throw usageError('GET requests cannot carry a body; pass filters with --query');
     meta.requestBody = body ?? null;
+    if (body !== undefined) redactor.addFields(JSON.parse(body));
     const timeoutMs = flags.timeout ? parseDuration(flags.timeout) : DEFAULT_TIMEOUT_MS;
     const baseHeaders: Record<string, string> = {
       accept: 'application/json',
@@ -272,7 +277,7 @@ async function runRequest(method: string, rawPath: string | undefined, flags: Fl
       ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
       ...parseHeaders(flags.header ?? []),
     };
-    request = { method, url, profile: ctx.profileName, env: ctx.envName, headers: baseHeaders, bodyPreview: body === undefined ? null : clip(redactBody(redactor, body) ?? '', BODY_PREVIEW_BYTES) };
+    request = { method, url, profile: ctx.profileName, env: ctx.envName, headers: baseHeaders, bodyPreview: null };
 
     if (isWrite(method) && !ctx.allowWrites) {
       throw new CliError('blocked', 'WRITE_BLOCKED', `${method} is blocked: profile "${ctx.profileName}" on environment "${ctx.envName}" does not allow writes`);

@@ -49,7 +49,7 @@ function looksLikeText(bytes: Buffer): boolean {
 type RawJson = { rawJSON: (text: string) => unknown };
 
 /** Keeps integers beyond 2^53 exact, so re-serialised bodies show the IDs the API sent. */
-function exactIntegers(_key: string, value: unknown, context?: { source?: string }): unknown {
+export function exactIntegers(_key: string, value: unknown, context?: { source?: string }): unknown {
   if (typeof value === 'number' && !Number.isSafeInteger(value) && /^-?\d+$/.test(context?.source ?? '')) {
     return (JSON as unknown as RawJson).rawJSON(context?.source ?? '');
   }
