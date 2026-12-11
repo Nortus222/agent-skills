@@ -149,6 +149,7 @@ class AppConfig:
     staging_checks: tuple[str, ...] | None = None
     codemagic_checks: tuple[str, ...] | None = None
     runbook: str | None = None
+    staging_fast_forward_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -1951,6 +1952,12 @@ class ReleaseOperator:
             )
         if ancestry.returncode == 0:
             return "fast-forward"
+        if app.staging_fast_forward_only:
+            raise ReleaseError(
+                f"repository {app.repository}: origin/{app.staging_branch} has diverged from "
+                f"origin/{app.dev_branch}; this app requires fast-forward-only staging, so "
+                "investigate the direct push to staging instead of merging it"
+            )
         base = self._run(
             ["git", "merge-base", stage, source], cwd=path, repository=app.repository
         ).stdout.strip()

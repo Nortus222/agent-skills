@@ -68,6 +68,23 @@
         "iOS App Store",
         "Firebase production"
       ]
+    },
+    "customer": {
+      "display_name": "e-manage|ONE Customer",
+      "repository": "MarketplaceSoftware/pocketmanage_customer",
+      "directory": "pocketmanage_customer",
+      "runbook": "docs/codemagic-staging.md",
+      "staging_fast_forward_only": true,
+      "staging_checks": [
+        "Android internal testing (staging)",
+        "Internal-only TestFlight (staging)",
+        "Customer staging Firebase Hosting"
+      ],
+      "codemagic_checks": [
+        "Build Android AppBundle as a draft production release",
+        "Build IPA and submit to App Store review",
+        "Build Web and stage on a Firebase Hosting preview channel"
+      ]
     }
   },
   "defaults": {

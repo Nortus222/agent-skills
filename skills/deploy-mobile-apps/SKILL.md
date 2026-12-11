@@ -1,6 +1,6 @@
 ---
 name: deploy-mobile-apps
-description: "Use when deploying explicitly selected mobile apps, including Pocket Manage and GO Measure, or checking Codemagic build and publishing status for a saved release batch."
+description: "Use when deploying explicitly selected mobile apps, including Pocket Manage, GO Measure, and Customer, or checking Codemagic build and publishing status for a saved release batch."
 disable-model-invocation: true
 ---
 
@@ -25,6 +25,7 @@ status. There is no implicit all-app or Pocket-only batch.
 | Pocket Manage Installers | `installers` |
 | Pocket Manage Partner | `partner` |
 | GO Measure | `go-measure` |
+| e-manage\|ONE Customer | `customer` |
 
 Run from the skill directory. GO Measure uses the same commands and approval
 boundary as the other apps:
@@ -50,8 +51,10 @@ fewer than all inventoried apps.
 to staging, and promotes staging to release. It fast-forwards staging when
 possible. When staging has only extra promotion history, it creates a normal
 merge that preserves that history and requires the resulting files to equal the
-prepared dev source. Separate staging content, conflicting changes, or moved
-source/target refs stop preparation. No force push is used.
+prepared dev source. An app with `staging_fast_forward_only`, such as Customer,
+stops on any divergence instead; investigate the direct push to staging. Separate
+staging content, conflicting changes, or moved source/target refs stop
+preparation. No force push is used.
 
 The staging push starts each app's configured testing workflows. GO Measure uses
 Play internal testing, external TestFlight, and Firebase staging; report the check
@@ -107,7 +110,14 @@ python3 scripts/mobile_release.py release --batch <batch-id> --json
 
 Release verifies the GitHub release and takes one Codemagic snapshot per app.
 Report each observed workflow, its state and build URL, and which expected
-workflows are still unobserved. Use read-only status for follow-up.
+workflows are still unobserved. Some production workflows stage rather than
+publish. Customer's tag builds target a Play draft, App Store review with manual
+release, and a Firebase Hosting preview channel, which a person publishes in the
+window described by its `docs/release-window.md`. A green build shows none of
+these. Report a platform as staged only with evidence of its destination: the
+App Store Connect publishing task for iOS, the Play upload in the build log for
+Android, and the `release-candidate` channel deploy in the build log for web.
+Otherwise report it as unverified. Use read-only status for follow-up.
 
 ## Quick reference
 
@@ -125,7 +135,7 @@ workflows are still unobserved. Use read-only status for follow-up.
 | `no releasable changes` | Show `unreleased_commits` and get the skip approved before `release`. |
 | `partial-release` | Name merged and remaining apps, then resume the same batch with `release` only after reporting the failure. |
 | No build observed | Report `released-builds-unverified`, tag and commit URLs, and the unobserved workflows. Resume observation with `status`. |
-| Staging promotion history | Preserve it with a normal promotion merge whose tree equals prepared dev. Report the actual staging SHA. |
+| Staging promotion history | Preserve it with a normal promotion merge whose tree equals prepared dev. Report the actual staging SHA. For a fast-forward-only app, stop and investigate the direct push. |
 | Separate staging content or moved refs | Stop and report the saved failure, receipt, preserved worktree, and safe next command. Inspect before resuming; never reset or force-push staging. |
 | Missing `staging` | Report the missing prerequisite and saved resume command. Land staging CI and configure the branch, protection rules, and webhooks before retrying. |
 | Preserved worktree | Report its path and leave it untouched. |

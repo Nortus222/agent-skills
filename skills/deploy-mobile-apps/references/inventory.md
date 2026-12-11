@@ -3,8 +3,9 @@
 Add an entry to `apps.json` with a selection key, display name, GitHub repository,
 and local directory. Give each app its exact `staging_checks` and
 `codemagic_checks` workflow display names. The first list observes staging
-publishing; the second observes production publishing. Set `runbook` to a
-repository-relative publishing document when available.
+publishing; the second observes production builds, which publish or only stage
+as the app's runbook defines. Set `runbook` to a repository-relative publishing
+document when available.
 
 All apps use the same workflow: update packages from its configured branch,
 publish staging, prepare production promotion, approve the saved Release Please
@@ -27,7 +28,9 @@ The deployment worktree directory must be ignored. Staging can fast-forward or
 have extra promotion history with the same content as its shared ancestor with
 dev. The publisher preserves that history and checks its candidate against the
 prepared dev tree. Separate staging content requires review; keep the shared
-source, target, and tree guards in place.
+source, target, and tree guards in place. Set `staging_fast_forward_only`
+to `true` for an app whose staging must only fast-forward; any divergence then
+stops preparation.
 
 Run regressions from the repository root:
 
