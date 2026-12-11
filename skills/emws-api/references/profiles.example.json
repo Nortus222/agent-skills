@@ -2,11 +2,11 @@
   "environments": {
     "prod": {
       "apiBase": "https://emanageone.azure-api.net/emws",
-      "specUrl": "https://emws-data.azurewebsites.net/api/swagger.json"
+      "specUrl": "https://emws-data-linux.azurewebsites.net/api/swagger.json"
     },
     "staging": {
       "apiBase": "https://emanageone.azure-api.net/emws-staging",
-      "specUrl": "https://emws-data-staging.azurewebsites.net/api/swagger.json"
+      "specUrl": "https://emws-data-staging-linux.azurewebsites.net/api/swagger.json"
     },
     "local": {
       "apiBase": "http://localhost:7071/api",
