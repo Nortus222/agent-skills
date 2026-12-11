@@ -71,6 +71,42 @@ test('an API 500 yields the full error envelope with correlation and no secrets'
   );
 });
 
+test('a 422 problem document is a client error naming its first error', async () => {
+  const problem = {
+    type: 'urn:emanage:problem:idempotency_key_reused',
+    title: 'The Idempotency-Key was used with a different request.',
+    status: 422,
+    traceId: 't1',
+    errors: [{ field: 'Idempotency-Key', code: 'idempotency_key_reused', message: 'Use a new key.' }],
+  };
+  await withApi(
+    (_req, res) => json(res, 422, problem, { 'content-type': 'application/problem+json' }),
+    async ({ dir }) => {
+      const r = await runCli(['get', '/projects/1', '--json'], { dir });
+      assert.equal(r.code, 5);
+      const env = JSON.parse(r.stdout);
+      assert.equal(env.error.kind, 'client');
+      assert.equal(env.error.message, 'idempotency_key_reused (Idempotency-Key): Use a new key.');
+      assert.match(env.error.hint, /^The Idempotency-Key was used with a different request\./);
+      assert.equal(env.response.source, 'api');
+      assert.deepEqual(env.response.body, problem);
+    },
+  );
+});
+
+test('a 422 coded refusal is a client error carrying its message', async () => {
+  await withApi(
+    (_req, res) => json(res, 422, { code: 'signoff_contact_not_eligible', message: 'The contact cannot sign off.' }),
+    async ({ dir }) => {
+      const r = await runCli(['get', '/projects/1', '--json'], { dir });
+      assert.equal(r.code, 5);
+      const env = JSON.parse(r.stdout);
+      assert.equal(env.error.kind, 'client');
+      assert.equal(env.error.message, 'The contact cannot sign off.');
+    },
+  );
+});
+
 test('without --json the error goes to stderr and stdout stays empty', async () => {
   await withApi((_req, res) => json(res, 500, { StatusCode: 500, Message: 'boom', ErrorCode: null }), async ({ dir }) => {
     const r = await runCli(['get', '/projects/1'], { dir });

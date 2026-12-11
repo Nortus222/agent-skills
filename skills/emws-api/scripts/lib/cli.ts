@@ -4,7 +4,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { exchangeApiKey, resolveAuth } from './auth.ts';
 import { configDir, effectiveAllowWrites, loadConfig, loadContext, loadSecrets, resolveProfileName } from './config.ts';
-import { buildKql, classifyStatus, CliError, detectSource, exitCodeFor, hintFor, messageOf, renderError } from './errors.ts';
+import { buildKql, classifyStatus, CliError, detectSource, exitCodeFor, hintFor, messageOf, problemOf, renderError } from './errors.ts';
 import type { ErrorEnvelope, RequestInfo, ResponseInfo, SuccessEnvelope } from './errors.ts';
 import { isWrite, newCallId, newTraceparent, parseBody, sendRequest, traceIdOf } from './http.ts';
 import { appendLog, formatSummary, gitBranch, parseDuration, pruneLogs, queryLogs, readLogs, truncateBody } from './log.ts';
@@ -323,7 +323,7 @@ async function runRequest(method: string, rawPath: string | undefined, flags: Fl
         kind,
         code,
         message,
-        hint: hintFor({ kind, code, status: res.status, source, path: p, routeKnown, suggestions, profile: ctx.profileName, auth: ctx.profile.auth, message }),
+        hint: hintFor({ kind, code, status: res.status, source, path: p, routeKnown, suggestions, profile: ctx.profileName, auth: ctx.profile.auth, message, problem: problemOf(parsed) }),
       },
       request,
       response,
