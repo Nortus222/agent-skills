@@ -1,6 +1,6 @@
 ---
 name: deploy-mobile-apps
-description: "Use when deploying explicitly selected mobile apps, including Pocket Manage and GO Measure, or checking Codemagic build and publishing status for a saved release batch."
+description: "Use when deploying explicitly selected mobile apps, including Pocket Manage, GO Measure, and Customer, or checking Codemagic build and publishing status for a saved release batch."
 disable-model-invocation: true
 ---
 
@@ -25,6 +25,7 @@ status. There is no implicit all-app or Pocket-only batch.
 | Pocket Manage Installers | `installers` |
 | Pocket Manage Partner | `partner` |
 | GO Measure | `go-measure` |
+| e-manage\|ONE Customer | `customer` |
 
 Run from the skill directory. GO Measure uses the same commands and approval
 boundary as the other apps:
@@ -107,7 +108,11 @@ python3 scripts/mobile_release.py release --batch <batch-id> --json
 
 Release verifies the GitHub release and takes one Codemagic snapshot per app.
 Report each observed workflow, its state and build URL, and which expected
-workflows are still unobserved. Use read-only status for follow-up.
+workflows are still unobserved. A finished production build is published only
+when the app's runbook says so. Customer's tag builds stop at a Play draft, App
+Store review with manual release, and a Firebase Hosting preview channel; report
+them as staged for the release window in its `docs/release-window.md`. Use
+read-only status for follow-up.
 
 ## Quick reference
 

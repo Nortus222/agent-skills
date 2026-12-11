@@ -20,7 +20,7 @@ npx skills update
 
 | Skill | Use when |
 | --- | --- |
-| [deploy-mobile-apps](skills/deploy-mobile-apps/) | You need to deploy explicitly selected Pocket Manage apps or GO Measure, or follow Codemagic feedback for a saved batch. |
+| [deploy-mobile-apps](skills/deploy-mobile-apps/) | You need to deploy explicitly selected Pocket Manage apps, GO Measure, or Customer, or follow Codemagic feedback for a saved batch. |
 | [deploy-ui-artifacts](skills/deploy-ui-artifacts/) | You want to publish a static HTML report, interactive prototype, or frontend build to Azure Blob Storage and get a verified HTTPS link. |
 | [emws-api](skills/emws-api/) | You need to call or verify the e-manage\|ONE API on staging or production with locally configured credentials, structured errors, and a call log. |
 | [explain](skills/explain/) | You want something explained so you genuinely understand it — a file, class, module, subsystem, concept, commit range, branch diff, uncommitted work, or PR. Writes a self-contained HTML document with rendered Mermaid diagrams. |
