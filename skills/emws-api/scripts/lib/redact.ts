@@ -3,6 +3,8 @@ export type Redactor = {
   add(secret: string | undefined): void;
   text(s: string): string;
   value<T>(v: T): T;
+  /** Adds the values under secret keys, so an echo of them elsewhere (an error message) is masked too. */
+  addFields(v: unknown): void;
 };
 
 export const MASK = '***';
@@ -34,5 +36,13 @@ export function createRedactor(secrets: Iterable<string> = []): Redactor {
     return v;
   };
 
-  return { add, text, value };
+  const addFields = (v: unknown): void => {
+    if (v === null || typeof v !== 'object') return;
+    for (const [k, x] of Object.entries(v)) {
+      if (SECRET_KEYS.has(k.toLowerCase()) && typeof x === 'string') add(x);
+      else addFields(x);
+    }
+  };
+
+  return { add, text, value, addFields };
 }
