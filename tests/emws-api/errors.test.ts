@@ -66,6 +66,10 @@ test('a problem document yields its first error, counting the rest', () => {
   );
   const two = { ...IDEMPOTENCY_PROBLEM, errors: [{ code: 'quote_not_found', message: 'No such quote.' }, ...IDEMPOTENCY_PROBLEM.errors] };
   assert.equal(messageOf(two, 422), 'quote_not_found: No such quote. (+1 more in response.body.errors)');
+  const long = { ...IDEMPOTENCY_PROBLEM, errors: [{ field: 'x'.repeat(5000), code: 'unknown_property', message: 'Unknown.' }] };
+  assert.match(messageOf(long, 400), /^unknown_property \(x+…\[truncated\]$/);
+  assert.equal(problemOf({ ...IDEMPOTENCY_PROBLEM, errors: [null] }), undefined);
+  assert.equal(messageOf({ title: 'T', errors: [null] }, 422), 'HTTP 422');
 });
 
 test('hints name the next action for each failure', () => {

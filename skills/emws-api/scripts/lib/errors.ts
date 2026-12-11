@@ -76,7 +76,9 @@ export type Problem = { title: string; errors: { field?: string; code: string; m
 export function problemOf(body: unknown): Problem | undefined {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) return undefined;
   const { title, errors } = body as { title?: unknown; errors?: unknown };
-  if (typeof title !== 'string' || !Array.isArray(errors) || errors.length === 0) return undefined;
+  if (typeof title !== 'string' || !Array.isArray(errors)) return undefined;
+  const first = errors[0] as { code?: unknown; message?: unknown } | null | undefined;
+  if (typeof first?.code !== 'string' || typeof first.message !== 'string') return undefined;
   return { title, errors };
 }
 
@@ -95,6 +97,7 @@ export function detectSource(body: unknown): ResponseSource {
 }
 
 const MAX_MESSAGE_CHARS = 2000;
+const capped = (v: string): string => (v.length > MAX_MESSAGE_CHARS ? `${v.slice(0, MAX_MESSAGE_CHARS)}…[truncated]` : v);
 
 export function messageOf(body: unknown, status: number): string {
   const problem = problemOf(body);
@@ -102,13 +105,11 @@ export function messageOf(body: unknown, status: number): string {
     const [first, ...rest] = problem.errors;
     const field = first.field ? ` (${first.field})` : '';
     const more = rest.length ? ` (+${rest.length} more in response.body.errors)` : '';
-    return `${first.code}${field}: ${first.message}${more}`;
+    return capped(`${first.code}${field}: ${first.message}${more}`);
   }
   if (body !== null && typeof body === 'object' && !Array.isArray(body)) {
     for (const [k, v] of Object.entries(body)) {
-      if (k.toLowerCase() === 'message' && typeof v === 'string' && v) {
-        return v.length > MAX_MESSAGE_CHARS ? `${v.slice(0, MAX_MESSAGE_CHARS)}…[truncated]` : v;
-      }
+      if (k.toLowerCase() === 'message' && typeof v === 'string' && v) return capped(v);
     }
   }
   if (typeof body === 'string') {
