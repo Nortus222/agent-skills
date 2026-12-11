@@ -74,6 +74,7 @@
       "repository": "MarketplaceSoftware/pocketmanage_customer",
       "directory": "pocketmanage_customer",
       "runbook": "docs/codemagic-staging.md",
+      "staging_fast_forward_only": true,
       "staging_checks": [
         "Android internal testing (staging)",
         "Internal-only TestFlight (staging)",

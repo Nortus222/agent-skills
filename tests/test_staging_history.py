@@ -428,6 +428,43 @@ class StagingHistoryTests(unittest.TestCase):
         )
         self.assertEqual(git(repo, "status", "--porcelain"), "")
 
+    def test_fast_forward_only_app_stops_diverged_staging_without_publishing(self):
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                operator, batch, repo, remote, _, stage = self.fixture("customer")
+                with self.assertRaisesRegex(
+                    ReleaseError,
+                    "staging has diverged from origin/dev.*fast-forward-only.*investigate",
+                ):
+                    operator.prepare(
+                        batch["batch_id"], dry_run=dry_run, staging_only=True
+                    )
+                self.assertEqual(git(remote, "rev-parse", "staging"), stage)
+                self.assertFalse(
+                    any(mutates for _, _, mutates in operator.runner.calls)
+                )
+                self.assertEqual(git(repo, "worktree", "list").count("\n"), 0)
+
+    def test_fast_forward_only_app_stops_staging_ahead_of_dev(self):
+        operator, batch, repo, remote, source, _ = self.fixture(
+            "customer", divergent=False
+        )
+        git(repo, "checkout", "--detach", source)
+        git(repo, "commit", "--allow-empty", "-m", "direct staging push")
+        ahead = git(repo, "rev-parse", "HEAD")
+        git(repo, "push", "origin", f"{ahead}:staging")
+        with self.assertRaisesRegex(ReleaseError, "fast-forward-only"):
+            operator.prepare(batch["batch_id"], staging_only=True)
+        self.assertEqual(git(remote, "rev-parse", "staging"), ahead)
+
+    def test_fast_forward_only_app_still_fast_forwards(self):
+        operator, batch, _, remote, source, _ = self.fixture(
+            "customer", divergent=False
+        )
+        result = operator.prepare(batch["batch_id"], staging_only=True)
+        self.assertEqual(result["apps"]["customer"]["staging_sha"], source)
+        self.assertEqual(git(remote, "rev-parse", "staging"), source)
+
     def test_merge_failure_preserves_worktree_and_receipt(self):
         operator, batch, _, remote, _, stage = self.fixture()
         operator.runner.fail_merge = True

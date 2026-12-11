@@ -28,7 +28,9 @@ The deployment worktree directory must be ignored. Staging can fast-forward or
 have extra promotion history with the same content as its shared ancestor with
 dev. The publisher preserves that history and checks its candidate against the
 prepared dev tree. Separate staging content requires review; keep the shared
-source, target, and tree guards in place.
+source, target, and tree guards in place. Set `staging_fast_forward_only`
+to `true` for an app whose staging must only fast-forward; any divergence then
+stops preparation.
 
 Run regressions from the repository root:
 

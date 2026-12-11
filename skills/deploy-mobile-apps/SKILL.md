@@ -108,11 +108,12 @@ python3 scripts/mobile_release.py release --batch <batch-id> --json
 
 Release verifies the GitHub release and takes one Codemagic snapshot per app.
 Report each observed workflow, its state and build URL, and which expected
-workflows are still unobserved. A finished production build is published only
-when the app's runbook says so. Customer's tag builds stop at a Play draft, App
-Store review with manual release, and a Firebase Hosting preview channel; report
-them as staged for the release window in its `docs/release-window.md`. Use
-read-only status for follow-up.
+workflows are still unobserved. Some production workflows stage rather than
+publish. Customer's tag builds target a Play draft, App Store review with manual
+release, and a Firebase Hosting preview channel, which a person publishes in the
+window described by its `docs/release-window.md`. Report each platform as staged
+only once its publishing task shows it reached that destination. Use read-only
+status for follow-up.
 
 ## Quick reference
 
