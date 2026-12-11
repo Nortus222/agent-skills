@@ -62,17 +62,31 @@ export function exitCodeFor(kind: ErrorKind): number {
   return EXIT_CODES[kind];
 }
 
-/** EMWS returns 422 for unhandled exceptions, so it counts as a server error. */
+/** EMWS answers unhandled exceptions with 500; its 422s are deliberate refusals, so they count as client errors. */
 export function classifyStatus(status: number): { kind: ErrorKind; code: string } {
   const code = `HTTP_${status}`;
   if (status === 401) return { kind: 'auth', code };
-  if (status === 422 || status >= 500) return { kind: 'server', code };
+  if (status >= 500) return { kind: 'server', code };
   return { kind: 'client', code };
 }
 
-/** `api` for the EMWS `{ StatusCode, Message, ErrorCode }` body, `apim` for the gateway's own `{ statusCode, message }`. */
+/** The `application/problem+json` body the user-account, quote, and order routes refuse a request with. */
+export type Problem = { title: string; errors: { field?: string; code: string; message: string }[] };
+
+export function problemOf(body: unknown): Problem | undefined {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) return undefined;
+  const { title, errors } = body as { title?: unknown; errors?: unknown };
+  if (typeof title !== 'string' || !Array.isArray(errors) || errors.length === 0) return undefined;
+  return { title, errors };
+}
+
+/**
+ * `api` for an EMWS body (the `{ StatusCode, Message, ErrorCode }` exception body or a problem document),
+ * `apim` for the gateway's own `{ statusCode, message }`.
+ */
 export function detectSource(body: unknown): ResponseSource {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) return 'unknown';
+  if (problemOf(body)) return 'api';
   const keys = Object.keys(body);
   const lower = new Set(keys.map((k) => k.toLowerCase()));
   if (keys.includes('StatusCode') || lower.has('errorcode')) return 'api';
@@ -83,6 +97,13 @@ export function detectSource(body: unknown): ResponseSource {
 const MAX_MESSAGE_CHARS = 2000;
 
 export function messageOf(body: unknown, status: number): string {
+  const problem = problemOf(body);
+  if (problem) {
+    const [first, ...rest] = problem.errors;
+    const field = first.field ? ` (${first.field})` : '';
+    const more = rest.length ? ` (+${rest.length} more in response.body.errors)` : '';
+    return `${first.code}${field}: ${first.message}${more}`;
+  }
   if (body !== null && typeof body === 'object' && !Array.isArray(body)) {
     for (const [k, v] of Object.entries(body)) {
       if (k.toLowerCase() === 'message' && typeof v === 'string' && v) {
@@ -108,6 +129,7 @@ export type HintInput = {
   profile?: string;
   auth?: 'apiKey' | 'basic';
   message?: string;
+  problem?: Problem;
 };
 
 const SERVER_HINT = 'Look up the correlation id in App Insights with the query in correlation.kql.';
@@ -137,10 +159,10 @@ export function hintFor(i: HintInput): string {
   }
   if (i.status === 404 && i.routeKnown) return 'The route exists, so the record was not found or is outside this identity\'s access scope.';
   if (i.status === 404) return 'Not found; the route list was unavailable, so run `emws routes <filter>` to check the path.';
+  if (i.kind === 'client' && i.problem) return `${i.problem.title} Correct the request as error.message says.`;
   if (i.kind === 'server' && /temporarily unavailable/i.test(i.message ?? '')) {
     return 'The API is likely warming up after a deploy, which takes about 30 seconds; retry before treating this as a regression.';
   }
-  if (i.status === 422) return `Unhandled server exception. ${SERVER_HINT}`;
   if (i.kind === 'server') return `Server-side error. ${SERVER_HINT}`;
   if (i.status === 400) return 'The API rejected the request; read error.message and compare the body with `emws describe`.';
   if (i.kind === 'config') return 'Fix ~/.config/emws/profiles.json or .env; the layout is in references/profiles.example.json.';

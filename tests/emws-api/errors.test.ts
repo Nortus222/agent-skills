@@ -8,9 +8,25 @@ import {
   exitCodeFor,
   hintFor,
   messageOf,
+  problemOf,
   renderError,
 } from '../../skills/emws-api/scripts/lib/errors.ts';
 import type { ErrorEnvelope } from '../../skills/emws-api/scripts/lib/errors.ts';
+
+/** The body staging answered for call c_9dacafab: POST /management/users with a reused Idempotency-Key. */
+const IDEMPOTENCY_PROBLEM = {
+  type: 'urn:emanage:problem:idempotency_key_reused',
+  title: 'The Idempotency-Key was used with a different request.',
+  status: 422,
+  traceId: '9aec7872e7c561468d555bf00269e5bb',
+  errors: [
+    {
+      field: 'Idempotency-Key',
+      code: 'idempotency_key_reused',
+      message: 'This Idempotency-Key was already used with a different request; use a new key.',
+    },
+  ],
+};
 
 test('exit codes follow the documented table', () => {
   assert.deepEqual(
@@ -22,7 +38,7 @@ test('exit codes follow the documented table', () => {
 test('classifies HTTP status into kind and code', () => {
   assert.deepEqual(classifyStatus(401), { kind: 'auth', code: 'HTTP_401' });
   assert.deepEqual(classifyStatus(404), { kind: 'client', code: 'HTTP_404' });
-  assert.deepEqual(classifyStatus(422), { kind: 'server', code: 'HTTP_422' });
+  assert.deepEqual(classifyStatus(422), { kind: 'client', code: 'HTTP_422' });
   assert.deepEqual(classifyStatus(503), { kind: 'server', code: 'HTTP_503' });
 });
 
@@ -32,6 +48,7 @@ test('detects whether the API or APIM produced an error body', () => {
   assert.equal(detectSource({ statusCode: 401, message: 'Invalid JWT.' }), 'apim');
   assert.equal(detectSource('<html>Bad Gateway</html>'), 'unknown');
   assert.equal(detectSource({ title: 'problem' }), 'unknown');
+  assert.equal(detectSource(IDEMPOTENCY_PROBLEM), 'api');
   assert.equal(detectSource(null), 'unknown');
 });
 
@@ -40,6 +57,15 @@ test('extracts a message from any casing, text, or HTML', () => {
   assert.equal(messageOf({ message: 'nope' }, 401), 'nope');
   assert.equal(messageOf('<html><body><h1>502 Bad Gateway</h1></body></html>', 502), '502 Bad Gateway');
   assert.equal(messageOf(null, 503), 'HTTP 503');
+});
+
+test('a problem document yields its first error, counting the rest', () => {
+  assert.equal(
+    messageOf(IDEMPOTENCY_PROBLEM, 422),
+    'idempotency_key_reused (Idempotency-Key): This Idempotency-Key was already used with a different request; use a new key.',
+  );
+  const two = { ...IDEMPOTENCY_PROBLEM, errors: [{ code: 'quote_not_found', message: 'No such quote.' }, ...IDEMPOTENCY_PROBLEM.errors] };
+  assert.equal(messageOf(two, 422), 'quote_not_found: No such quote. (+1 more in response.body.errors)');
 });
 
 test('hints name the next action for each failure', () => {
@@ -51,7 +77,11 @@ test('hints name the next action for each failure', () => {
     /GET \/projects\/\{id\}/,
   );
   assert.match(hintFor({ kind: 'client', code: 'HTTP_404', status: 404, routeKnown: true }), /record/);
-  assert.match(hintFor({ kind: 'server', code: 'HTTP_422', status: 422 }), /Unhandled server exception/);
+  assert.equal(
+    hintFor({ kind: 'client', code: 'HTTP_422', status: 422, problem: problemOf(IDEMPOTENCY_PROBLEM) }),
+    'The Idempotency-Key was used with a different request. Correct the request as error.message says.',
+  );
+  assert.match(hintFor({ kind: 'client', code: 'HTTP_422', status: 422 }), /error\.message and the response body/);
   assert.match(hintFor({ kind: 'network', code: 'CONN_REFUSED' }), /apiBase/);
   assert.match(hintFor({ kind: 'blocked', code: 'WRITE_BLOCKED', profile: 'prod' }), /"prod".*allowWrites/);
 });

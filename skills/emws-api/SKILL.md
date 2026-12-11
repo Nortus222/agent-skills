@@ -50,8 +50,8 @@ emws post /things --body @payload.json -p staging-admin
 | 2 | Usage or configuration |
 | 3 | Authentication |
 | 4 | Write blocked by the profile |
-| 5 | Client error (4xx) |
-| 6 | Server error (5xx, or 422 for an unhandled exception) |
+| 5 | Client error (4xx, including 422 refusals such as `idempotency_key_reused`) |
+| 6 | Server error (5xx) |
 | 7 | Network or timeout |
 
 The error report goes to stderr; with `--json` it is one envelope on stdout instead. Read the
