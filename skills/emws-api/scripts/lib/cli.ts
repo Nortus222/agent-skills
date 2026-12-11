@@ -272,7 +272,7 @@ async function runRequest(method: string, rawPath: string | undefined, flags: Fl
       ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
       ...parseHeaders(flags.header ?? []),
     };
-    request = { method, url, profile: ctx.profileName, env: ctx.envName, headers: baseHeaders, bodyPreview: body === undefined ? null : clip(body, BODY_PREVIEW_BYTES) };
+    request = { method, url, profile: ctx.profileName, env: ctx.envName, headers: baseHeaders, bodyPreview: body === undefined ? null : clip(redactBody(redactor, body) ?? '', BODY_PREVIEW_BYTES) };
 
     if (isWrite(method) && !ctx.allowWrites) {
       throw new CliError('blocked', 'WRITE_BLOCKED', `${method} is blocked: profile "${ctx.profileName}" on environment "${ctx.envName}" does not allow writes`);

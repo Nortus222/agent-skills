@@ -233,6 +233,20 @@ test('the log records the call with every secret masked', async () => {
   );
 });
 
+test('a failed call masks a password field in the request body preview', async () => {
+  const password = 'new-user-pass-789';
+  await withApi(
+    (_req, res) => json(res, 400, { message: 'no' }),
+    async ({ dir }) => {
+      const r = await runCli(['post', '/things', '--body', JSON.stringify({ username: 'u', password }), '--json'], { dir });
+      assert.equal(r.code, 5);
+      assert.ok(!r.stdout.includes(password), 'stdout leaked the password');
+      assert.match(JSON.parse(r.stdout).request.bodyPreview, /"password":"\*\*\*"/);
+      assert.ok(!(await allLogText(dir)).includes(password), 'log leaked the password');
+    },
+  );
+});
+
 test('a body that is not JSON is a usage error and sends nothing', async () => {
   await withApi((_req, res) => json(res, 200, {}), async ({ dir, requests }) => {
     const r = await runCli(['post', '/projects', '--body', '{name:', '--json'], { dir });
