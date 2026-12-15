@@ -1304,12 +1304,30 @@ def make_operator(fake_responses, *, duplicate_remote=False, environment=None, a
 
 
 class InventoryTests(unittest.TestCase):
-    def test_inventory_defines_five_apps_with_explicit_checks(self):
+    def test_inventory_defines_six_apps_with_explicit_checks(self):
         inventory = load_inventory(SKILL_ROOT / "references/apps.json")
 
         self.assertEqual(
             set(inventory.apps),
-            {"pocket-manage", "installers", "partner", "go-measure", "customer"},
+            {"pocket-manage", "installers", "partner", "go-measure", "customer", "kiosk"},
+        )
+        kiosk = inventory.apps["kiosk"]
+        self.assertEqual(kiosk.repository, "MarketplaceSoftware/pocketmanage_kiosk")
+        self.assertTrue(kiosk.staging_fast_forward_only)
+        self.assertEqual(
+            kiosk.staging_checks,
+            [
+                "Build IPA and Publish To TestFlight (Staging)",
+                "Build Android AppBundle and Publish to Internal Testing",
+            ],
+        )
+        self.assertEqual(
+            kiosk.codemagic_checks,
+            [
+                "Build Android AppBundle and Publish",
+                "Build IPA and Publish To AppStore Connect",
+                "Build Web and Publish to Firebase Hosting",
+            ],
         )
         customer = inventory.apps["customer"]
         self.assertEqual(customer.repository, "MarketplaceSoftware/pocketmanage_customer")

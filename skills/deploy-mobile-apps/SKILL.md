@@ -1,6 +1,6 @@
 ---
 name: deploy-mobile-apps
-description: "Use when deploying explicitly selected mobile apps, including Pocket Manage, GO Measure, and Customer, or checking Codemagic build and publishing status for a saved release batch."
+description: "Use when deploying explicitly selected mobile apps, including Pocket Manage, GO Measure, Customer, and Kiosk, or checking Codemagic build and publishing status for a saved release batch."
 disable-model-invocation: true
 ---
 
@@ -26,6 +26,7 @@ status. There is no implicit all-app or Pocket-only batch.
 | Pocket Manage Partner | `partner` |
 | GO Measure | `go-measure` |
 | e-manage\|ONE Customer | `customer` |
+| e-manage\|ONE Kiosk | `kiosk` |
 
 Run from the skill directory. GO Measure uses the same commands and approval
 boundary as the other apps:
@@ -38,7 +39,7 @@ python3 scripts/mobile_release.py prepare --batch <batch-id> --json
 For multiple apps, select each explicitly, for example:
 
 ```bash
-python3 scripts/mobile_release.py preflight --app pocket-manage --app installers --app partner --app go-measure --json
+python3 scripts/mobile_release.py preflight --app pocket-manage --app installers --app partner --app customer --app kiosk --json
 ```
 
 Use `--repository <path>` with one selected app to inspect a particular checkout
@@ -51,7 +52,7 @@ fewer than all inventoried apps.
 to staging, and promotes staging to release. It fast-forwards staging when
 possible. When staging has only extra promotion history, it creates a normal
 merge that preserves that history and requires the resulting files to equal the
-prepared dev source. An app with `staging_fast_forward_only`, such as Customer,
+prepared dev source. An app with `staging_fast_forward_only`, such as Customer or Kiosk,
 stops on any divergence instead; investigate the direct push to staging. Separate
 staging content, conflicting changes, or moved source/target refs stop
 preparation. No force push is used.
