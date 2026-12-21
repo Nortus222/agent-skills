@@ -1342,9 +1342,9 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(
             customer.codemagic_checks,
             [
-                "Build Android AppBundle as a draft production release",
-                "Build IPA and submit to App Store review",
-                "Build Web and stage on a Firebase Hosting preview channel",
+                "Build Android AppBundle and Publish",
+                "Build IPA and Publish To AppStore Connect",
+                "Build Web and Publish to Firebase Hosting",
             ],
         )
         for app in inventory.apps.values():
